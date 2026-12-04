@@ -1,21 +1,22 @@
 import { Module } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { ConfigType } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 import { randomUUID } from 'crypto';
 import type { IncomingMessage } from 'http';
 import { AppConfigModule } from './config/config.module';
 import { HealthModule } from './modules/health/health.module';
+import { commonConfig, NodeEnv } from './config/common.config';
 
 @Module({
   imports: [
     AppConfigModule,
     LoggerModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
+      inject: [commonConfig.KEY],
+      useFactory: (common: ConfigType<typeof commonConfig>) => ({
         pinoHttp: {
-          level: config.get<string>('LOG_LEVEL', 'info'),
+          level: common.logLevel,
           transport:
-            config.get<string>('NODE_ENV') !== 'production'
+            common.nodeEnv !== NodeEnv.Production
               ? { target: 'pino-pretty', options: { colorize: true } }
               : undefined,
           genReqId: (req: IncomingMessage): string => {
