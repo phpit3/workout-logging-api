@@ -71,7 +71,8 @@ idempotency_keys     (user_id, key) PK, request_hash, status, response_status, r
   - Same key + same payload hash → replay the stored response.
   - Same key + different payload → `422`.
   - First request still in progress → `409`.
-  - TTL 24h.
+  - TTL 24h. An expired key is treated as a new request (the old row is overwritten when `expires_at < now()`), so no cleanup job is needed for correctness.
+  - The header is optional (1–128 characters); without it, idempotency is not applied.
 - Bulk is **atomic** (one transaction, batch insert).
 
 ### 1.6 Pagination
@@ -98,12 +99,88 @@ Cursor-based (keyset on `(performed_at, id)`), suited to 50k+ rows; offset pagin
 - Custom error format: `{ "error": { "code", "message", "details": [] }, "requestId" }`. `code` is machine-readable (`UPPER_SNAKE_CASE`, e.g. `UNSUPPORTED_UNIT`), `message` is human-readable, `details` lists errors per field. Never leak stack traces or SQL errors.
 - Empty result → `200` with `data: []` + `message` (not an error). PR with no data → `200` + `records: null` + `message`.
 
+#### 1.7.1 Query parameters
+
+`GET /users/:userId/workouts`
+
+| Param          | Type                          | Description                                                                           |
+| -------------- | ----------------------------- | ------------------------------------------------------------------------------------- |
+| `exerciseName` | string 1–100, optional        | Partial match, case-insensitive                                                       |
+| `from`, `to`   | `YYYY-MM-DD`, optional        | Inclusive on both ends, interpreted in `timezone`. `from > to` → `INVALID_DATE_RANGE` |
+| `muscleGroup`  | string, optional              | Exact match, case-insensitive                                                         |
+| `unit`         | unit code, optional           | Return in this unit. Omitted → each set's original unit. Unknown → `UNSUPPORTED_UNIT` |
+| `timezone`     | IANA, optional, default `UTC` | Invalid → `INVALID_TIMEZONE`                                                          |
+| `limit`        | int 1–100, default 20         | Page size                                                                             |
+| `cursor`       | opaque string                 | Invalid/corrupt → `INVALID_CURSOR`                                                    |
+
+Fixed order: newest first (`performed_at DESC, id DESC`).
+
+`GET /users/:userId/personal-records`
+
+| Param          | Type                                          | Description                                                                                                                                  |
+| -------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exerciseName` | string, **required**                          | Exact match after normalization (trim, lowercase, collapse whitespace). No data or unknown exercise → `200` + `records: null` + `message`    |
+| `current`      | `from,to` (`YYYY-MM-DD,YYYY-MM-DD`), optional | Range the PRs are computed over, inclusive on both ends, interpreted in `timezone`. Omitted → all time                                       |
+| `previous`     | `from,to`, optional                           | Comparison range. **Only valid together with `current`**; providing `previous` enables compare mode. The two ranges may overlap              |
+| `unit`         | unit code, optional                           | Omitted → original unit of the set that achieved the PR. **In compare mode the default is `kg`** (a delta only makes sense in a single unit) |
+| `timezone`     | IANA, optional, default `UTC`                 | Invalid → `INVALID_TIMEZONE`                                                                                                                 |
+
+Malformed `current`/`previous` (not exactly 2 parts, invalid dates) → `VALIDATION_ERROR`; `from > to` → `INVALID_DATE_RANGE`; `previous` without `current` → `VALIDATION_ERROR`.
+
+`GET /exercises`
+
+| Param         | Type                   | Description                                                                                        |
+| ------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `search`      | string, optional       | Partial match on name                                                                              |
+| `muscleGroup` | string, optional       | Exact match                                                                                        |
+| `limit`       | int 1–500, default 100 | Sorted by name. No cursor; the list can grow with user-entered exercise names (note in trade-offs) |
+
+#### 1.7.2 Response shapes
+
+```
+GET /workouts
+{ data: [{ id, exerciseName, muscleGroup, date,
+           sets: [{ reps, weight, unit, weightKg }] }],
+  pagination: { limit, nextCursor },        // nextCursor = null when there is no more data
+  message? }                                // present when data is empty
+
+GET /personal-records (no comparison)
+{ exerciseName, unit, range,                // range = { from, to } or null (all time)
+  records: { maxWeight, maxVolume, bestE1rm } | null, message? }
+  // each record: { value, weight, reps, unit, achievedAt }
+
+GET /personal-records (compare mode)
+{ exerciseName, unit,
+  current:  { range, records },
+  previous: { range, records },
+  delta: { maxWeight, maxVolume, bestE1rm } }
+  // each delta: { absolute, percent }, or null if either period has no record;
+  // percent = null when the previous value is 0
+```
+
+#### 1.7.3 Error codes
+
+Each `details[]` item is `{ path, message }`, e.g. `path: "entries[3].sets[0].weight"`. Errors raised in the service (such as an unknown unit) must also carry a `path`.
+
+| Code                      | HTTP | When                                                                                                                  |
+| ------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------- |
+| `VALIDATION_ERROR`        | 400  | Missing/wrong type/out of bounds in body, path, or query (including `userId`, `date`, `reps`, `weight`, empty `sets`) |
+| `UNSUPPORTED_UNIT`        | 400  | Unit doesn't exist or `is_active = false`                                                                             |
+| `INVALID_TIMEZONE`        | 400  | `timezone` is not a valid IANA name                                                                                   |
+| `INVALID_DATE_RANGE`      | 400  | `from > to`                                                                                                           |
+| `INVALID_CURSOR`          | 400  | `cursor` is invalid or corrupt                                                                                        |
+| `BULK_LIMIT_EXCEEDED`     | 400  | More than 50 entries/request or 50 sets/entry                                                                         |
+| `IDEMPOTENCY_KEY_REUSED`  | 422  | Same `Idempotency-Key` with a different payload                                                                       |
+| `IDEMPOTENCY_IN_PROGRESS` | 409  | The first request with that key is still being processed                                                              |
+| `NOT_FOUND`               | 404  | Route doesn't exist                                                                                                   |
+| `INTERNAL_ERROR`          | 500  | Unexpected failure (no details leaked)                                                                                |
+
 ### 1.8 Validation
 
 - `date`: required ISO 8601 with offset or `Z`; a plain date is rejected (timezone-ambiguous).
 - `reps`: integer ≥ 1. `weight`: ≥ 0 (0 allowed for bodyweight), at most 2 decimal places.
 - `sets`: non-empty. `unit`: must exist and be `is_active` in the `units` table (validated in the service via `UnitService`; no hardcoded enum in the DTO).
-- `userId`: string of 1–64 characters (there is no user table).
+- `userId`: must match `^[A-Za-z0-9_-]{1,64}$` (covers UUIDs, ObjectIds, slugs; there is no user table).
 - Exercise name not yet in the table → created automatically (`ON CONFLICT DO NOTHING`, `muscle_group = null`).
 
 ### 1.9 Redis cache (conditional)
