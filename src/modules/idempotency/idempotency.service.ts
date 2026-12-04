@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import { IdempotencyKey } from './idempotency-key.entity';
 import { AppError } from '../../common/errors/app-error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { canonicalize } from '../../common/canonicalize/canonicalize.util';
 
 export type IdempotencyCheckResult =
   | { action: 'proceed' }
@@ -12,7 +13,9 @@ export type IdempotencyCheckResult =
 @Injectable()
 export class IdempotencyService {
   hashBody(body: unknown): string {
-    return createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    return createHash('sha256')
+      .update(JSON.stringify(canonicalize(body)))
+      .digest('hex');
   }
 
   async check(
