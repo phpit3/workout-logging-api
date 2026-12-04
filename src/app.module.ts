@@ -4,7 +4,10 @@ import { LoggerModule } from 'nestjs-pino';
 import { randomUUID } from 'crypto';
 import type { IncomingMessage } from 'http';
 import { AppConfigModule } from './config/config.module';
+import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './modules/health/health.module';
+import { UnitsModule } from './modules/units/units.module';
+import { ExercisesModule } from './modules/exercises/exercises.module';
 import { commonConfig, NodeEnv } from './config/common.config';
 
 @Module({
@@ -26,7 +29,10 @@ import { commonConfig, NodeEnv } from './config/common.config';
         },
       }),
     }),
+    DatabaseModule,
     HealthModule,
+    UnitsModule,
+    ExercisesModule,
   ],
 })
 export class AppModule {}
