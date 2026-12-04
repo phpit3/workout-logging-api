@@ -40,6 +40,10 @@ export class ExerciseService {
     return qb.getMany();
   }
 
+  async findByNormalizedName(nameNormalized: string): Promise<Exercise | null> {
+    return this.exerciseRepo.findOne({ where: { nameNormalized } });
+  }
+
   async findOrCreate(name: string): Promise<Exercise> {
     const nameNormalized = normalize(name);
 

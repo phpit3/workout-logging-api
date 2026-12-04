@@ -8,8 +8,15 @@ import { UnitService } from '../units/unit.service';
 import { IdempotencyService } from '../idempotency/idempotency.service';
 import { LogWorkoutDto } from './dto/log-workout.dto';
 import { LogWorkoutBulkDto } from './dto/log-workout-bulk.dto';
+import { WorkoutHistoryQueryDto } from './dto/workout-history-query.dto';
 import { AppError } from '../../common/errors/app-error';
 import { ErrorCode } from '../../common/errors/error-codes';
+import { validateTimezone, toUtcRange } from '../../common/time/timezone.util';
+import { encodeCursor, decodeCursor } from '../../common/pagination/cursor';
+
+function normalizeSearch(s: string): string {
+  return s.trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
 export interface WorkoutSetResponse {
   id: string;
@@ -27,6 +34,12 @@ export interface WorkoutEntryResponse {
   muscleGroup: string | null;
   date: string;
   sets: WorkoutSetResponse[];
+}
+
+export interface HistoryResponse {
+  data: WorkoutEntryResponse[];
+  pagination: { limit: number; nextCursor: string | null };
+  message?: string;
 }
 
 function toResponse(entry: WorkoutEntry): WorkoutEntryResponse {
@@ -155,6 +168,118 @@ export class WorkoutService {
 
       return response;
     });
+  }
+
+  async getHistory(
+    userId: string,
+    query: WorkoutHistoryQueryDto,
+  ): Promise<HistoryResponse> {
+    const limit = query.limit ?? 20;
+    const tz = query.timezone ?? 'UTC';
+
+    if (tz !== 'UTC') {
+      validateTimezone(tz);
+    }
+
+    if (query.from && query.to && query.from > query.to) {
+      throw new AppError(
+        ErrorCode.INVALID_DATE_RANGE,
+        '`from` must not be after `to`',
+        400,
+        [{ path: 'from', message: '`from` date is after `to` date' }],
+      );
+    }
+
+    // Resolve response unit if requested
+    const responseUnit = query.unit
+      ? await this.unitService.findByCode(query.unit)
+      : null;
+
+    const qb = this.dataSource
+      .getRepository(WorkoutEntry)
+      .createQueryBuilder('e')
+      .leftJoinAndSelect('e.exercise', 'ex')
+      .leftJoinAndSelect('e.sets', 's')
+      .where('e.userId = :userId', { userId })
+      .orderBy('e.performedAt', 'DESC')
+      .addOrderBy('e.id', 'DESC')
+      .take(limit + 1);
+
+    if (query.exerciseName) {
+      const term = normalizeSearch(query.exerciseName);
+      qb.andWhere('ex.nameNormalized LIKE :term', { term: `%${term}%` });
+    }
+
+    if (query.muscleGroup) {
+      qb.andWhere('LOWER(ex.muscleGroup) = LOWER(:mg)', {
+        mg: query.muscleGroup,
+      });
+    }
+
+    if (query.from || query.to) {
+      const from = query.from ?? query.to!;
+      const to = query.to ?? query.from!;
+      const { start, end } = toUtcRange(from, to, tz);
+      qb.andWhere('e.performedAt >= :start AND e.performedAt < :end', {
+        start,
+        end,
+      });
+    }
+
+    if (query.cursor) {
+      const { performedAt, id } = decodeCursor(query.cursor);
+      qb.andWhere(
+        '(e.performedAt < :cursorPat OR (e.performedAt = :cursorPat AND e.id < :cursorId))',
+        { cursorPat: new Date(performedAt), cursorId: id },
+      );
+    }
+
+    const rows = await qb.getMany();
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+
+    const nextCursor = hasMore
+      ? encodeCursor({
+          performedAt: page[page.length - 1].performedAt.toISOString(),
+          id: page[page.length - 1].id,
+        })
+      : null;
+
+    const data = page.map((entry) => {
+      const base = toResponse(entry);
+      if (!responseUnit) return base;
+
+      // Convert each set's weightKg to the requested unit
+      return {
+        ...base,
+        sets: entry.sets.map((s, i) => {
+          if (s.unit === responseUnit.code) {
+            // Same unit — return stored value, no round trip
+            return { ...base.sets[i], unit: s.unit, weight: s.weight };
+          }
+          const converted = new Decimal(s.weightKg)
+            .div(responseUnit.factorToKg)
+            .toDecimalPlaces(3, Decimal.ROUND_HALF_UP)
+            .toString();
+          return {
+            ...base.sets[i],
+            unit: responseUnit.code,
+            weight: converted,
+          };
+        }),
+      };
+    });
+
+    const result: HistoryResponse = {
+      data,
+      pagination: { limit, nextCursor },
+    };
+
+    if (data.length === 0) {
+      result.message = 'No workouts found';
+    }
+
+    return result;
   }
 
   private async buildAndSaveEntry(

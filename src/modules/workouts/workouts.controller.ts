@@ -1,23 +1,36 @@
 import {
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   Param,
   Post,
+  Query,
 } from '@nestjs/common';
 import {
   ApiCreatedResponse,
   ApiHeader,
+  ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
-import { WorkoutService, WorkoutEntryResponse } from './workout.service';
+import {
+  WorkoutService,
+  WorkoutEntryResponse,
+  HistoryResponse,
+} from './workout.service';
 import { LogWorkoutDto } from './dto/log-workout.dto';
 import { LogWorkoutBulkDto } from './dto/log-workout-bulk.dto';
+import { WorkoutHistoryQueryDto } from './dto/workout-history-query.dto';
 import { UserParamDto } from '../../common/dto/user-param.dto';
 
 @ApiTags('workouts')
+@ApiParam({
+  name: 'userId',
+  description: 'User ID (alphanumeric, underscore, hyphen; max 64 chars)',
+})
 @Controller('users/:userId/workouts')
 export class WorkoutsController {
   constructor(private readonly workoutService: WorkoutService) {}
@@ -42,6 +55,18 @@ export class WorkoutsController {
       idempotencyKey,
       dto,
     );
+  }
+
+  @Get()
+  @ApiOperation({
+    summary: 'Get workout history with filters and keyset pagination',
+  })
+  @ApiOkResponse({ description: 'Paginated workout history' })
+  getHistory(
+    @Param() param: UserParamDto,
+    @Query() query: WorkoutHistoryQueryDto,
+  ): Promise<HistoryResponse> {
+    return this.workoutService.getHistory(param.userId, query);
   }
 
   @Post('bulk')

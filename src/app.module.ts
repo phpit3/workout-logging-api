@@ -9,6 +9,7 @@ import { HealthModule } from './modules/health/health.module';
 import { UnitsModule } from './modules/units/units.module';
 import { ExercisesModule } from './modules/exercises/exercises.module';
 import { WorkoutsModule } from './modules/workouts/workouts.module';
+import { PersonalRecordsModule } from './modules/personal-records/personal-records.module';
 import { commonConfig, NodeEnv } from './config/common.config';
 
 @Module({
@@ -35,6 +36,7 @@ import { commonConfig, NodeEnv } from './config/common.config';
     UnitsModule,
     ExercisesModule,
     WorkoutsModule,
+    PersonalRecordsModule,
   ],
 })
 export class AppModule {}
