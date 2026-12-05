@@ -6,84 +6,51 @@ A backend API for a fitness coaching platform. Coaches and athletes can log work
 
 ## Table of Contents
 
-- [Architecture Overview](#architecture-overview)
-- [Setup Instructions](#setup-instructions)
-- [API Documentation](#api-documentation)
-- [Database Schema](#database-schema)
-- [Design Decisions](#design-decisions)
-- [Performance Benchmarks](#performance-benchmarks)
-- [Trade-offs and What I Would Change at Scale](#trade-offs-and-what-i-would-change-at-scale)
+- [Architecture overview](#architecture-overview)
+  - [Architecture diagram](#architecture-diagram)
+  - [Request flow](#request-flow)
+- [Setup](#setup)
+- [Running tests](#running-tests)
+- [API documentation](#api-documentation)
+- [Database schema](#database-schema)
+- [Design decisions](#design-decisions)
+- [Performance](#performance)
+- [Production readiness checklist](#production)
+- [Trade-offs and scaling](#trade-offs)
 
 ---
 
-## Architecture Overview
+<a id="architecture-overview"></a>
+## Architecture overview
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                        Client                           │
-└───────────────────────┬─────────────────────────────────┘
-                        │ HTTP
-┌───────────────────────▼─────────────────────────────────┐
-│                    NestJS App                           │
-│                                                         │
-│  ┌─────────────┐  ┌──────────────┐  ┌───────────────┐  │
-│  │  Workouts   │  │  Personal    │  │   Exercises   │  │
-│  │  Module     │  │  Records     │  │   / Units     │  │
-│  │             │  │  Module      │  │   Modules     │  │
-│  │ POST single │  │ GET /pr      │  │ GET /exercises│  │
-│  │ POST bulk   │  │ GET /pr      │  │ GET /units    │  │
-│  │ GET history │  │ (compare)    │  │               │  │
-│  └──────┬──────┘  └──────┬───────┘  └───────┬───────┘  │
-│         │                │                  │           │
-│  ┌──────▼────────────────▼──────────────────▼───────┐   │
-│  │          Shared: UnitService (TTL cache)          │   │
-│  │          IdempotencyService · GlobalExceptionFilter│  │
-│  │          decimal.js arithmetic · Pino logging     │   │
-│  └──────────────────┬────────────────────────────────┘   │
-└─────────────────────┼──────────────────────────────────┘
-                      │
-                      │
-              ┌───────▼────────┐
-              │  PostgreSQL    │
-              │                │
-              │  workout_      │
-              │  entries       │
-              │  workout_sets  │
-              │  exercises     │
-              │  units         │
-              │  idempotency_  │
-              │  keys          │
-              └────────────────┘
-```
+<a id="architecture-diagram"></a>
+### Architecture diagram
 
-**Request flow for `POST /users/:userId/workouts`:**
+![Workout Logging API overview](docs/images/architecture_overview.png)
 
-```
-Request → ValidationPipe (DTO) → WorkoutsController
-  → IdempotencyService (check key, hash)
-  → UnitService (validate & resolve unit)
-  → ExerciseService (find-or-create exercise)
-  → WorkoutService (insert entry + sets in one transaction)
-  → 201 response
-```
+<a id="request-flow"></a>
+### Request flow for `POST /users/:userId/workouts`
 
-**Key design properties:**
+![Request flow post](docs/images/req_flow_post.png)
 
-| Property | Implementation |
-|---|---|
-| Exact arithmetic | `decimal.js` throughout — no floats for weights, volumes, or e1RM |
-| Data-driven units | `units` table — adding a new unit is a single `INSERT`, no code change |
-| Insert-only | No PUT/DELETE — data is immutable; enables safe denormalization |
-| Pagination | Keyset cursor on `(performed_at DESC, id DESC)` — O(log n) regardless of depth |
-| Idempotency | Unique constraint + stored hash; parallel requests with the same key are safe |
+### Key design properties
+
+| Property | Implementation | Details |
+|---|---|---|
+| Exact arithmetic | `decimal.js`, no floats | [→](#decimal) |
+| Units as data | `units` table; a new unit is one `INSERT` | [→](#units-as-data) |
+| Insert-only | No PUT/DELETE; data is immutable | [→](#denormalization) |
+| Pagination | Keyset cursor on `(performed_at DESC, id DESC)` | [→](#keyset) |
+| Idempotency | Unique constraint + stored hash | [→](#idempotency) |
 
 ---
 
-## Setup Instructions
+<a id="setup"></a>
+## Setup
 
 ### Option A — Docker Compose (recommended)
 
-**Prerequisites:** Docker and Docker Compose installed.
+**Prerequisites:** Docker and Docker Compose.
 
 **1. Clone and copy the env file**
 
@@ -108,10 +75,10 @@ POSTGRES_PORT=5432
 LOG_LEVEL=info
 ```
 
-**3. Build and start all services**
+**3. Build and start the services**
 
 ```bash
-# Start Postgres first (app depends on it being healthy)
+# Start Postgres first (the app needs it healthy)
 docker compose up -d postgres
 
 # Run migrations
@@ -120,7 +87,7 @@ docker compose run --rm app npm run migration:run
 # Seed exercises
 docker compose run --rm app npm run seed:exercises:docker
 
-# (Optional) Seed 50k benchmark dataset for user bench-heavy
+# (Optional) Seed the 50k benchmark dataset for user bench-heavy
 docker compose run --rm app npm run seed:benchmark:docker
 
 # Start the app
@@ -139,90 +106,72 @@ curl http://localhost:3000/units
 # → [{"code":"kg",...},{"code":"lb",...}]
 ```
 
-Swagger UI is available at `http://localhost:3000/api`.
+Swagger UI: `http://localhost:3000/api`
 
----
-
-### Option B — Local (Node.js + local Postgres/Redis)
+### Option B — Local (Node.js + local Postgres)
 
 **Prerequisites:** Node.js 20+, PostgreSQL 14+.
 
-**1. Install dependencies**
-
 ```bash
+# 1. Install dependencies
 npm install
-```
 
-**2. Configure `.env`**
-
-```bash
+# 2. Configure .env: set POSTGRES_HOST=localhost, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
 cp .env.example .env
-# edit POSTGRES_HOST=localhost, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
-```
 
-**3. Create the database**
-
-```bash
+# 3. Create the database
 psql -U postgres -c "CREATE DATABASE workout_db;"
-```
 
-**4. Run migrations and seeds**
-
-```bash
+# 4. Run migrations and seeds
 npm run build
 npm run migration:run
 npm run seed:exercises
-```
 
-**5. Start the app**
-
-```bash
-npm run start:dev    # watch mode
+# 5. Start the app
+npm run start:dev                     # watch mode
 # or
 npm run build && node dist/main.js
 ```
 
 ---
 
-### Running tests
+<a id="running-tests"></a>
+## Running tests
 
-**With Docker Compose (recommended):**
+### With Docker Compose (recommended)
+
+The `test` service is built from the `test` stage of the Dockerfile and only runs when the `test` profile is enabled.
+
+> **Note:** `docker compose run` **does not rebuild the image** if it already exists. Always pass `--build`, otherwise the tests run against stale code.
 
 ```bash
-# Build the test image once
-docker compose --profile test build test
-
 # Start Postgres (required for e2e)
 docker compose up -d postgres
 
-# Unit tests only
-docker compose --profile test run --rm test npm test
-
-# E2E tests only
-docker compose --profile test run --rm test npm run test:e2e
-
-# Full suite: lint + unit + e2e (what CI runs)
-docker compose --profile test run --rm test
-```
-
-**Locally (requires a running Postgres):**
-
-```bash
 # Unit tests
-npm test
+docker compose --profile test run --rm --build test npm test
 
 # E2E tests
-npm run test:e2e
+docker compose --profile test run --rm --build test npm run test:e2e
 
-# Lint + build check
-npm run lint && npm run build
+# Full suite: lint + unit + e2e (what CI runs)
+docker compose --profile test run --rm --build test
+```
+
+### Locally (requires a running Postgres)
+
+```bash
+npm test                        # unit tests
+npm run test:e2e                # e2e tests
+npm run lint && npm run build   # lint + build check
 ```
 
 ---
 
-## API Documentation
+<a id="api-documentation"></a>
+## API documentation
 
-All errors follow the same envelope:
+All errors share the same envelope:
 
 ```json
 {
@@ -235,19 +184,19 @@ All errors follow the same envelope:
 }
 ```
 
-`code` is always `UPPER_SNAKE_CASE`. Empty results return `200` with `data: []` and a `message` — never a `404`.
+`code` is always `UPPER_SNAKE_CASE`. Empty results return `200` with `data: []` and a `message`, never a `404`. Full list: [Error codes](#error-codes).
 
 ---
 
 ### POST `/users/:userId/workouts`
 
-Log a single workout entry.
+Log a single workout entry. Processing steps: see [Request flow](#request-flow).
 
 **Headers**
 
 | Header | Required | Description |
 |---|---|---|
-| `Idempotency-Key` | No | 1–128 chars. Same key + same body → replayed response. Same key + different body → 422. |
+| `Idempotency-Key` | No | 1–128 chars. Same key + same body → replayed response. Same key + different body → `422`. |
 
 **Request body**
 
@@ -264,12 +213,12 @@ Log a single workout entry.
 
 | Field | Type | Rules |
 |---|---|---|
-| `date` | ISO 8601 with offset or `Z` | Required. Plain `2024-01-15` is rejected (timezone-ambiguous). |
+| `date` | ISO 8601 with offset or `Z` | Required. A plain `2024-01-15` is rejected (timezone-ambiguous). |
 | `exerciseName` | string 1–100 | Required. Auto-created if not seen before. |
-| `sets` | array | Required, non-empty. At most 50 sets. |
+| `sets` | array | Required, non-empty, at most 50 sets. |
 | `sets[].reps` | integer | ≥ 1 |
 | `sets[].weight` | number | ≥ 0, at most 2 decimal places |
-| `sets[].unit` | string | Must exist in `units` table with `is_active = true` |
+| `sets[].unit` | string | Must exist in `units` with `is_active = true` |
 
 **Response `201`**
 
@@ -289,7 +238,7 @@ Log a single workout entry.
 
 ### POST `/users/:userId/workouts/bulk`
 
-Log multiple entries atomically. If any entry fails validation, the entire request is rolled back.
+Log multiple entries atomically. If any entry fails, the whole request is rolled back.
 
 **Request body**
 
@@ -312,15 +261,15 @@ Log multiple entries atomically. If any entry fails validation, the entire reque
 
 Limits: at most **50 entries** per request, at most **50 sets** per entry.
 
-**Response `201`** — array of created entries, in request order.
+**Response `201`**: array of created entries, in request order.
 
-Error paths are precise: `entries[2].sets[0].unit` pinpoints the failing field.
+Error paths pinpoint the failing field, e.g. `entries[2].sets[0].unit`.
 
 ---
 
 ### GET `/users/:userId/workouts`
 
-Paginated workout history, newest first.
+Paginated workout history, newest first. Pagination: see [Keyset cursor](#keyset).
 
 **Query parameters**
 
@@ -328,10 +277,10 @@ Paginated workout history, newest first.
 |---|---|---|---|
 | `exerciseName` | string | — | Partial match, case-insensitive |
 | `muscleGroup` | string | — | Exact match, case-insensitive |
-| `from` | `YYYY-MM-DD` | — | Start of date range (inclusive) in `timezone` |
-| `to` | `YYYY-MM-DD` | — | End of date range (inclusive) in `timezone` |
+| `from` | `YYYY-MM-DD` | — | Start of range (inclusive) in `timezone` |
+| `to` | `YYYY-MM-DD` | — | End of range (inclusive) in `timezone` |
 | `unit` | unit code | original | Convert all weights to this unit |
-| `timezone` | IANA name | `UTC` | Timezone for date range interpretation |
+| `timezone` | IANA name | `UTC` | Timezone for the date range |
 | `limit` | 1–100 | `20` | Page size |
 | `cursor` | opaque string | — | From `pagination.nextCursor` of a previous response |
 
@@ -359,16 +308,16 @@ Paginated workout history, newest first.
 
 `nextCursor` is `null` when there are no more results. Pass it as `cursor` to fetch the next page.
 
-**Notes on date filtering:**
-- `from` and `to` are both inclusive. `from=2024-01-15&to=2024-01-15` returns everything logged on that local date in `timezone`.
-- `from`-only: open-ended lower bound (≥ from). `to`-only: open-ended upper bound (≤ to).
+**Date filtering:**
+- `from` and `to` are both inclusive. `from=2024-01-15&to=2024-01-15` returns everything logged on that local date in `timezone`. Conversion: see [Timezone handling](#timezone).
+- `from` only: open-ended lower bound. `to` only: open-ended upper bound.
 - `from > to` → `400 INVALID_DATE_RANGE`.
 
 ---
 
 ### GET `/users/:userId/personal-records`
 
-Returns the best set ever achieved per metric, optionally filtered to a date range.
+Returns the best set per metric, optionally limited to a date range.
 
 **Query parameters**
 
@@ -376,8 +325,8 @@ Returns the best set ever achieved per metric, optionally filtered to a date ran
 |---|---|---|---|
 | `exerciseName` | string | Yes | Exact match after normalization |
 | `current` | `YYYY-MM-DD,YYYY-MM-DD` | No | Compute PRs over this range. Omit for all-time. |
-| `previous` | `YYYY-MM-DD,YYYY-MM-DD` | No | Compare range. Only valid with `current`. |
-| `unit` | unit code | No | Response unit. Default: original unit of the PR set. In compare mode: `kg`. |
+| `previous` | `YYYY-MM-DD,YYYY-MM-DD` | No | Comparison range. Only valid with `current`. |
+| `unit` | unit code | No | Response unit. Default: original unit of the PR set; `kg` in compare mode. |
 | `timezone` | IANA name | No | Default `UTC`. |
 
 **Response `200` — simple mode (no `previous`)**
@@ -395,7 +344,7 @@ Returns the best set ever achieved per metric, optionally filtered to a date ran
 }
 ```
 
-`range` is `null` when no `current` is given (all-time). `records` is `null` with a `message` when no data matches.
+`range` is `null` when `current` is omitted (all-time). `records` is `null` with a `message` when no data matches.
 
 **Response `200` — compare mode (with `previous`)**
 
@@ -415,13 +364,13 @@ Returns the best set ever achieved per metric, optionally filtered to a date ran
 
 `delta[metric]` is `null` when either period has no record. `percent` is `null` when the previous value is zero.
 
-**Metrics:**
+**Metrics:** formulas are the `weight_kg`, `volume_kg` and `e1rm_kg` columns in the [database schema](#database-schema).
 
-| Metric | Formula |
+| Metric | Ranked by |
 |---|---|
-| `maxWeight` | Highest `weight_kg` |
-| `maxVolume` | Highest `reps × weight_kg` |
-| `bestE1rm` | Highest Epley e1RM: `weight × (1 + reps / 30)` |
+| `maxWeight` | `weight_kg` |
+| `maxVolume` | `volume_kg` (`reps × weight_kg`) |
+| `bestE1rm` | `e1rm_kg` (Epley) |
 
 Tie-break: most recent (`performed_at DESC, id DESC`).
 
@@ -437,13 +386,13 @@ List exercises with optional filtering.
 | `muscleGroup` | string | — | Exact match |
 | `limit` | 1–500 | `100` | — |
 
-**Response `200`** — array sorted by name, each `{ id, name, muscleGroup }`.
+**Response `200`**: array sorted by name, each `{ id, name, muscleGroup }`.
 
 ---
 
 ### GET `/units`
 
-Returns all active units from the database.
+Returns all active units. Adding a unit: see [Units as data](#units-as-data).
 
 **Response `200`**
 
@@ -453,8 +402,6 @@ Returns all active units from the database.
   { "code": "lb", "name": "Pound",     "factorToKg": "0.4535923700" }
 ]
 ```
-
-Adding a new unit requires only a database `INSERT` — no code change or redeploy needed.
 
 ---
 
@@ -466,6 +413,7 @@ Adding a new unit requires only a database `INSERT` — no code change or redepl
 
 ---
 
+<a id="error-codes"></a>
 ### Error codes
 
 | Code | HTTP | When |
@@ -483,103 +431,73 @@ Adding a new unit requires only a database `INSERT` — no code change or redepl
 
 ---
 
-## Database Schema
+<a id="database-schema"></a>
+## Database schema
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│  units                                                           │
-│  code (PK) · name · factor_to_kg NUMERIC(18,10) · is_active     │
-│  ──────────────────────────────────────────────────────────────  │
-│  Seeded: kg = 1.0000000000, lb = 0.4535923700                   │
-│  Adding a new unit = one INSERT, no code change                  │
-└────────────────────────┬─────────────────────────────────────────┘
-                         │ unit (FK)
-┌────────────────────────▼─────────────────────────────────────────┐
-│  workout_sets                                                     │
-│  id · entry_id (FK) · set_index                                  │
-│  reps INT · weight NUMERIC(10,2) · unit → units.code             │
-│  weight_kg NUMERIC(10,3)   ← stored at write time, never updated │
-│  ── generated columns (STORED) ───────────────────────────────── │
-│  volume_kg = reps * weight_kg                                    │
-│  e1rm_kg   = weight_kg * (1.0 + reps / 30.0)   (Epley)          │
-│  ── denormalized ──────────────────────────────────────────────── │
-│  user_id · exercise_id · performed_at                            │
-│  (safe because data is insert-only — no UPDATE/DELETE)           │
-│  ── indexes ────────────────────────────────────────────────────  │
-│  (user_id, exercise_id, weight_kg DESC, performed_at DESC, id)   │
-│  (user_id, exercise_id, volume_kg DESC, performed_at DESC, id)   │
-│  (user_id, exercise_id, e1rm_kg DESC,  performed_at DESC, id)    │
-│  (user_id, exercise_id, performed_at DESC)                       │
-└────────────────────────┬─────────────────────────────────────────┘
-                         │ entry_id (FK)
-┌────────────────────────▼─────────────────────────────────────────┐
-│  workout_entries                                                  │
-│  id · user_id · exercise_id (FK) · performed_at TIMESTAMPTZ      │
-│  ── indexes ────────────────────────────────────────────────────  │
-│  (user_id, performed_at DESC, id DESC)  ← history keyset cursor  │
-│  (user_id, exercise_id, performed_at DESC)                       │
-└────────────────────────┬─────────────────────────────────────────┘
-                         │ exercise_id (FK)
-┌────────────────────────▼─────────────────────────────────────────┐
-│  exercises                                                        │
-│  id · name · name_normalized · muscle_group · created_at         │
-│  ── indexes ────────────────────────────────────────────────────  │
-│  UNIQUE btree on name_normalized                                  │
-│  GIN trigram on name_normalized  ← partial name search           │
-└──────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────────────────────────────┐
-│  idempotency_keys                                                 │
-│  (user_id, key) PK · request_hash · status                       │
-│  response_status · response_body · expires_at (24h TTL)          │
-│  ── index ──────────────────────────────────────────────────────  │
-│  btree on expires_at  ← TTL cleanup sweep                        │
-└──────────────────────────────────────────────────────────────────┘
-```
+![Database schema](docs/images/database_schema.png)
 
 ---
 
-## Design Decisions
+<a id="design-decisions"></a>
+## Design decisions
 
 ### One row per set
-Each individual set gets its own `workout_sets` row. This allows PR queries to scan sets directly with `ORDER BY metric DESC LIMIT 1`, without unpacking arrays. It also makes per-set unit conversion straightforward.
 
+Each set gets its own `workout_sets` row ([schema](#database-schema)). PR queries become a plain `ORDER BY metric DESC LIMIT 1` over sets with no array unpacking, and per-set unit conversion stays simple.
+
+<a id="denormalization"></a>
 ### Denormalized `workout_sets`
-`user_id`, `exercise_id`, and `performed_at` are copied from `workout_entries` onto every `workout_sets` row. PR queries need all three to filter by user, exercise, and date range — without denormalization they would need a join. Since the API has **no update or delete endpoints**, the data is immutable and denormalization cannot go stale.
 
+The columns copied from `workout_entries` are listed under "denormalized" in the [schema](#database-schema). PR queries filter by user, exercise and date range; having those columns on the set row avoids a join. The API has **no update or delete endpoints**, so the data is immutable and the copies cannot go stale.
+
+<a id="units-as-data"></a>
 ### Units are data, not code
-Conversion factors live in the `units` table. `UnitService` reads the table at startup and caches it for 60 seconds. Adding support for a new unit (`stone`, `lbs per plate`, etc.) requires only:
+
+Conversion factors live in the `units` table ([schema](#database-schema)). `UnitService` reads it at startup and caches it for 60 seconds. Adding a unit only takes:
 
 ```sql
 INSERT INTO units (code, name, factor_to_kg, is_active)
 VALUES ('stone', 'Stone', '6.3502931800', true);
 ```
 
-No code change, no redeploy — the cache TTL is the only delay (at most 60 seconds).
+No code change, no redeploy; the cache TTL (at most 60 seconds) is the only delay.
 
-**Important:** `factor_to_kg` must never be edited once a unit has stored data. `weight_kg` is computed at write time and stored; changing the factor would silently corrupt all historical values. To retire a unit, set `is_active = false`.
+**Important:** never edit `factor_to_kg` once a unit has stored data. `weight_kg` is computed and stored at write time, so changing the factor would silently corrupt historical values. To retire a unit, set `is_active = false`.
 
+<a id="decimal"></a>
 ### Exact arithmetic with `decimal.js`
-All weight, volume, and e1RM computations use `decimal.js`. Floating-point arithmetic (`number`) cannot represent values like `0.45359237` exactly and accumulates rounding error across conversions. All computed values are rounded to 3 decimal places (half-up) only at the final step before serialization.
 
+All weight, volume and e1RM computations use `decimal.js`. Floating-point `number` cannot represent values like `0.45359237` exactly and accumulates rounding error across conversions. Values are rounded to 3 decimal places (half-up) only at the final step before serialization.
+
+<a id="keyset"></a>
 ### Keyset cursor pagination
-History uses a compound cursor `(performed_at, id)` rather than `OFFSET`. With 50,000+ entries per user, `OFFSET n` requires the database to scan and discard the first `n` rows on every page — cost grows linearly with depth. Keyset pagination costs `O(log n)` regardless of page number, using the existing `(user_id, performed_at DESC, id DESC)` index. The `id` tiebreaker ensures stability when multiple entries share the same timestamp.
 
+History uses a compound cursor `(performed_at, id)` instead of `OFFSET`. With 50,000+ entries per user, `OFFSET n` makes the database scan and discard `n` rows on every page, so cost grows linearly with depth. Keyset pagination stays `O(log n)` on any page using the `(user_id, performed_at DESC, id DESC)` index ([schema](#database-schema)). The `id` tiebreaker keeps ordering stable when entries share a timestamp.
+
+<a id="idempotency"></a>
 ### Idempotency in PostgreSQL
-The `idempotency_keys` table uses `(user_id, key)` as the primary key. The unique constraint makes the first `INSERT` the winner; concurrent inserts conflict and return `409`. The request body is hashed (SHA-256) and compared to detect payload mismatch (`422`). Idempotency is kept in PostgreSQL (not Redis) so it participates in the same transaction as the workout insert — no two-phase commit needed.
 
+Table layout: see `idempotency_keys` in the [schema](#database-schema). The `(user_id, key)` primary key makes the first `INSERT` the winner; concurrent inserts conflict and return `409`. The request body is hashed (SHA-256) to detect a payload mismatch (`422`). Idempotency lives in PostgreSQL rather than Redis so it shares the transaction with the workout insert, with no two-phase commit.
+
+<a id="timezone"></a>
 ### Timezone handling
-Dates are stored as `TIMESTAMPTZ` (UTC). Filter endpoints accept an IANA `timezone` parameter. A `from=2024-01-15&to=2024-01-15&timezone=Asia/Ho_Chi_Minh` query converts to the UTC half-open interval `[2024-01-14T17:00:00Z, 2024-01-15T17:00:00Z)`, using `Intl.DateTimeFormat` to compute the offset — no external date library needed. The half-open interval `[from midnight, to+1day midnight)` ensures the last day is always included, including across DST transitions.
+
+Timestamps are stored as `TIMESTAMPTZ` (UTC). Filter endpoints accept an IANA `timezone` parameter. For example, `from=2024-01-15&to=2024-01-15&timezone=Asia/Ho_Chi_Minh` becomes the half-open UTC interval `[2024-01-14T17:00:00Z, 2024-01-15T17:00:00Z)`.
+
+- The offset is computed with `Intl.DateTimeFormat`; no external date library is needed.
+- The half-open interval `[from midnight, to + 1 day midnight)` always includes the whole last day, including across DST transitions.
+- Some ICU builds (e.g. Node.js on Alpine) return hour `24` for midnight even with `hourCycle: 'h23'`. The code normalizes it to `00`.
 
 ---
 
-## Performance Benchmarks
+<a id="performance"></a>
+## Performance
 
 Measured with `EXPLAIN (ANALYZE, BUFFERS)` on `bench-heavy` (50,000 entries, ~175,000 sets). Second run used in each case (warm cache). Database: PostgreSQL 16, local dev machine.
 
-### Query results: baseline vs. after index tuning
+### Baseline vs. after index tuning
 
-| Query | Scan type (baseline) | Before | Scan type (after) | After |
+| Query | Scan type (before) | Before | Scan type (after) | After |
 |---|---|---|---|---|
 | History — first page | Index Only Scan | 0.21 ms | — unchanged — | 0.21 ms |
 | History — deep page (cursor) | Index Only Scan + filter (25k rows removed) | 36.5 ms | Index Only Scan (ROW comparison) | 0.42 ms |
@@ -593,74 +511,125 @@ Measured with `EXPLAIN (ANALYZE, BUFFERS)` on `bench-heavy` (50,000 entries, ~17
 
 ### Changes made
 
-**H1 — Cursor OR-expansion fix** (`workout.service.ts`)
+All indexes and generated columns below appear in the [schema](#database-schema).
 
-The keyset cursor predicate used OR-expansion:
+**H1 — Cursor OR-expansion fix** (`workout.service.ts`): 36 ms → 0.42 ms
+
+The keyset predicate used OR-expansion:
+
 ```sql
 (performed_at < :pat OR (performed_at = :pat AND id < :id))
 ```
-Postgres could not use the `(user_id, performed_at DESC, id DESC)` index as a range bound — it had to scan from the start and filter 25k rows. Replacing with a ROW comparison:
+
+Postgres could not use the `(user_id, performed_at DESC, id DESC)` index as a range bound and had to scan from the start, filtering 25k rows. Replacing it with a ROW comparison:
+
 ```sql
 ROW(performed_at, id) < ROW(:pat, :id)
 ```
-allows the planner to treat it as a single index range condition → 36 ms → 0.42 ms.
 
-**H2 — PR max-weight index** (migration `AddSetsWeightIndex`)
+lets the planner treat it as a single index range condition.
 
-`CAST(weight_kg AS decimal)` in the ORDER BY prevented index use even though the cast is a no-op on a NUMERIC column. Added a covering index on `(user_id, exercise_id, weight_kg DESC, performed_at DESC, id DESC)` and removed the cast from `orderByExpr('maxWeight')` → 241 ms → 0.06 ms (index-only scan, LIMIT 1 returns immediately).
+**H2 — PR max-weight index** (migration `AddSetsWeightIndex`): 241 ms → 0.06 ms
 
-**H3 — Generated column `volume_kg`** (migrations `AddVolumeGeneratedColumn`, `AddVolumeIndex`)
+`CAST(weight_kg AS decimal)` in the `ORDER BY` prevented index use, even though the cast is a no-op on a NUMERIC column. Added a covering index on `weight_kg` and removed the cast from `orderByExpr('maxWeight')`.
 
-The expression `reps * weight_kg` cannot be indexed without a generated column. Added:
-```sql
-volume_kg NUMERIC GENERATED ALWAYS AS (reps * weight_kg) STORED
-```
-plus a covering index, and updated `orderByExpr('maxVolume')` to `s.volume_kg` → 68 ms → 0.12 ms.
+**H3 — Generated column `volume_kg`** (migrations `AddVolumeGeneratedColumn`, `AddVolumeIndex`): 68 ms → 0.12 ms
 
-**H4 — Generated column `e1rm_kg`** (migrations `AddE1rmGeneratedColumn`, `AddE1rmIndex`)
+`reps * weight_kg` cannot be indexed directly, so a generated column `volume_kg` was added with a covering index, and `orderByExpr('maxVolume')` now uses `s.volume_kg`.
 
-Same approach for the Epley expression `weight_kg * (1.0 + reps / 30.0)`:
-```sql
-e1rm_kg NUMERIC GENERATED ALWAYS AS (weight_kg * (1.0 + reps / 30.0)) STORED
-```
-→ 20 ms → 0.10 ms.
+**H4 — Generated column `e1rm_kg`** (migrations `AddE1rmGeneratedColumn`, `AddE1rmIndex`): 20 ms → 0.10 ms
+
+Same approach as H3 for the Epley formula.
 
 **H5 — Trigram index (no change)**
 
-The exercises table has 65 rows — too small for the planner to use the trigram GIN index. The 15 ms for partial name search is a Nested Loop over 50k entries with Memoize on the 65-row exercises lookup; acceptable for the query type and no further change is warranted.
+The `exercises` table has 65 rows, too small for the planner to use the GIN trigram index. The 15 ms partial name search is a Nested Loop over 50k entries with Memoize on the `exercises` lookup; acceptable for this query type, so no further change.
 
 ---
 
-## Trade-offs and What I Would Change at Scale
+<a id="production"></a>
+## Production readiness checklist
+
+The current version is suitable for development and demos. The items below are needed before opening it to real users.
+
+### Required
+
+**Authentication and authorization**
+- [ ] Take `userId` from a JWT/session instead of the path parameter (see [Trade-offs and scaling](#trade-offs)).
+- [ ] Prevent users from reading or writing other users' data: the `userId` in the path must match the token, or the caller must have a coach role.
+
+**Rate limiting and throttling**
+- [ ] Limit requests per user (and per IP for unauthenticated requests), e.g. with `@nestjs/throttler`.
+- [ ] Apply stricter limits to expensive endpoints: `POST /workouts/bulk` (up to 2,500 sets per request) and `GET /personal-records` in compare mode.
+- [ ] When running multiple instances, store counters in Redis instead of process memory; otherwise each instance counts separately.
+- [ ] Return `429` with a `Retry-After` header, and add a `RATE_LIMITED` code to the [error codes](#error-codes) table.
+
+**HTTP hardening**
+- [ ] Limit request body size (e.g. 1 MB) to reject oversized payloads.
+- [ ] Enable `helmet` and restrict CORS to allowed origins.
+- [ ] Disable Swagger UI (`/api`) in production or put it behind authentication.
+- [ ] Set request timeouts and a PostgreSQL `statement_timeout` so slow queries cannot hold connections indefinitely.
+
+**Configuration and secrets**
+- [ ] Validate environment variables at startup (e.g. Joi/zod) and fail fast if any are missing.
+- [ ] Keep the DB password in a secret manager, not in a `.env` baked into the image.
+- [ ] Pin `TZ=UTC` and the Node version (same ICU build) across CI and production, since [timezone handling](#timezone) depends on ICU.
+
+**Database**
+- [ ] Run migrations as a separate deploy step, not on app startup.
+- [ ] Automated backups and point-in-time recovery; test a restore at least once.
+- [ ] Size the connection pool against Postgres `max_connections` and the number of instances.
+- [ ] Add a cleanup job for expired `idempotency_keys` (see [Idempotency](#idempotency)).
+
+**Monitoring**
+- [ ] Split health checks: liveness (`/health`) and readiness (checks the DB connection).
+- [ ] Enable graceful shutdown (`app.enableShutdownHooks()`) so deploys do not cut in-flight requests.
+- [ ] Metrics: p95/p99 latency, 5xx error rate, number of `429` responses, active DB connections.
+- [ ] Send `INTERNAL_ERROR` failures to an error tracker (e.g. Sentry) with the `requestId`.
+- [ ] Alert when error rate or latency crosses a threshold.
+
+### Recommended
+
+**Caching**
+- [ ] `GET /units` and `GET /exercises`: return `Cache-Control`/`ETag` headers, since this data rarely changes.
+- [ ] With multiple instances, each process has its own `UnitService` cache. It stays correct thanks to the 60-second TTL, but a new unit may appear on different instances up to 60 seconds apart.
+- [ ] Cache PR results in Redis keyed by `(user_id, exercise_id, date range)` and invalidate on new workout writes. PR queries are already fast (~0.1 ms), so this only pays off at very high read volume.
+- [ ] Do not cache cursor-based history: the data changes constantly and the hit rate would be low.
+
+**API**
+- [ ] Add a version prefix (`/v1/...`) before external clients exist.
+- [ ] Keep an audit log for write operations (who, when, from where).
+
+**Testing and deployment**
+- [ ] Load test (e.g. k6) with a `bench-heavy`-sized dataset to verify rate limits, connection pool and latency.
+- [ ] Run unit tests under multiple timezones (`TZ=UTC` and `TZ=Asia/Ho_Chi_Minh`) in CI.
+- [ ] Run the production image as a non-root user, containing only `dist` and production dependencies.
+- [ ] Scan dependencies for vulnerabilities (`npm audit` or Dependabot) in CI.
+
+---
+
+<a id="trade-offs"></a>
+## Trade-offs and scaling
 
 ### What I would change at scale
 
 **Authentication and multi-tenancy**
-Currently `userId` is a path parameter with no authentication. At scale this would be replaced with a JWT or session token from an auth service, and `userId` would be extracted from the token — not from the path. Rate limiting per user would be essential.
+`userId` is currently a path parameter with no authentication. At scale it would come from a JWT or session token issued by an auth service, not from the path, with per-user rate limiting.
 
 **Exercise catalogue ownership**
-Exercises are auto-created on first log by name. At scale a user searching "bench press" might see "Bench Press", "bench press", "bench", or "BP" as separate exercises — there is no deduplication. The right model at scale is a canonical exercise catalogue (admin-managed) with a `user_exercise_id` allowing custom overrides, and a fuzzy-match suggestion UI on the client side.
+Exercises are auto-created by name on first log, with no deduplication, so "Bench Press", "bench" and "BP" can end up as separate exercises. At scale: an admin-managed canonical catalogue, a `user_exercise_id` for custom overrides, and fuzzy-match suggestions on the client.
 
-**`GET /exercises` has no cursor pagination**
-The endpoint uses a simple `LIMIT` without keyset pagination. With a large open-platform catalogue this could grow unbounded. At scale it would need a cursor like the history endpoint.
+**`GET /exercises` has no cursor**
+The endpoint uses a plain `LIMIT`. A large catalogue would need a cursor like the [history endpoint](#keyset).
 
 **Partitioning `workout_entries` by user**
-With millions of users, a single `workout_entries` table becomes a hot table for inserts. Partitioning by `user_id` hash (or range) would keep each partition small and reduce index contention. TypeORM has limited partition support; migrating to raw SQL or a query builder with partition awareness would be needed.
+With millions of users, `workout_entries` becomes a hot table for inserts. Partitioning by `user_id` hash (or range) keeps partitions small and reduces index contention. TypeORM's partition support is limited, so this would need raw SQL or a partition-aware query builder.
 
-**Separate read replicas for PR queries**
-PR queries are read-heavy aggregations and could be routed to a PostgreSQL read replica. The write path (log workout) stays on the primary. At very high read traffic the replica would offload the primary significantly.
+**Read replicas for PR queries**
+PR queries are read-heavy and could be routed to a read replica, keeping the write path on the primary.
 
 **Background PR recalculation**
-Currently PRs are computed on every read. An alternative is to store the current PR per user+exercise in a materialized table and update it after each write. At scale this trades read latency for write latency and allows the history endpoint to include "is this a new PR?" flags per set.
+PRs are currently computed on every read. Storing the current PR per user + exercise in a separate table and updating it after each write trades read latency for write latency, and would let the history endpoint flag "new PR" per set.
 
 **Idempotency key cleanup**
-Expired idempotency keys are overwritten on the next request with the same key (no background job needed for correctness). At very high write volume, the `idempotency_keys` table would grow large. A background sweep job or partitioning by `expires_at` would keep it bounded.
-
-### Known trade-offs in the current implementation
-
-| Trade-off | Reason | What would change |
-|---|---|---|
-| UTC storage, local timezone only at query time | Simplest model for multi-timezone users. Avoids storing offsets that could change (DST, region changes). | At scale: also store the original local offset for display purposes. |
-| e1RM uses Epley formula for all rep ranges, including reps = 1 | Epley is widely used; applying it at reps = 1 gives `weight × (31/30) ≈ weight × 1.033`, a slight overestimate. | At scale: allow the formula to be parameterized or selected per athlete. |
-| `factor_to_kg` is immutable once data exists | Protects historical `weight_kg` values. | At scale: a migration job to recompute `weight_kg` for all affected sets would be safe with the right tooling. |
-| No soft-delete or audit trail | Out of scope. | At scale: add `deleted_at`, keep the original data, and expose a delete endpoint for GDPR compliance. |
+Expired keys are overwritten by the next request with the same key, so no background job is needed for correctness. At very high write volume, `idempotency_keys` would grow large; a sweep job or partitioning by `expires_at` would keep it bounded.

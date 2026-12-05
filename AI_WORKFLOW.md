@@ -1,130 +1,40 @@
-# AI_WORKFLOW.md
-
-> **Living document.** Updated throughout the work, never rewritten from memory at the end.
-> Claude Code: after **each phase**, append an entry to the "Phase log" (section 4) using the exact template. If an AI mistake or a rejected AI suggestion happens **while working**, record it in section 5 / section 6 at that moment.
+# AI Workflow Log
 
 ## 1. AI tools used
 
-| Tool          | Purpose                                                                                                                       |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Claude (chat) | Read the assignment, ask questions, finalize system design, build the estimate, draft `docs/ESTIMATE.md` and `docs/DESIGN.md` |
-| Claude Code   | Build the roadmap, plan each phase, write code + tests, debug, review diffs, write documentation                              |
+| Tool | Used for |
+|------|----------|
+| **Claude (chat)** | **Architecture & documentation** before any code: identified ambiguities in the assignment, proposed the schema / API / caching strategy, flagged risks (DST, float rounding, `pg_trgm` partial match, idempotency races), drafted `docs/DESIGN.md` and `docs/ESTIMATE.md`. |
+| **Claude Code** | **Coding:** all NestJS modules, TypeORM migrations, DTOs, services. **Debugging:** diagnosed build/runtime errors. **Testing:** unit tests (Epley, unit conversion, timezone, cursor) and the e2e suite against real Postgres. **Documentation:** kept this log and `plans/` updated after each phase. |
 
 ## 2. Prompting strategy
 
-1. **Give the AI enough context before coding.** `docs/DESIGN.md` (finalized design), and `CLAUDE.md` (rules) are the shared context. Every phase builds on these two files.
-2. **Discuss the design before writing code.** Phase 0 is dedicated to the AI asking questions and proposing defaults; the engineer decides each one (17 questions, with assumptions a–j finalized in `docs/DESIGN.md`).
-3. **Split work into phases, each with a fixed loop:** plan → code with tests → run → review diff → fix → commit → log. Never ask the AI to "build the whole project" in one prompt.
-4. **The rules file (`CLAUDE.md`)** holds: stack, conventions, module structure, commit rules (conventional commits, small commits), test rules, and the rules for updating `AI_WORKFLOW.md`.
-5. **The engineer always reviews the diff before committing**, runs the tests for real, and does not accept output just because it "looks right".
-6. **Use measurements to verify the AI**, not guesses: query performance via `EXPLAIN ANALYZE`, calculation logic via hand-computed test cases.
+- **Full context, via rules files.** `CLAUDE.md` acts as a rules file / system prompt: stack constraints (NestJS, TypeORM, class-validator, no Joi/Zod) and hard "never" rules (no hardcoded units, no float math, no offset pagination, a Redis failure must never fail a request). `docs/DESIGN.md` is the single source of truth for schema, API, error codes and business rules. Both are loaded into every session.
+- **Design before code.** Phase 0 was design only: open questions answered one by one, each AI default approved or overridden, and the design committed before any code.
+- **Small, bounded tasks.** The work was split into 9 phases, each with a fixed loop: `/plan` → engineer approves → `implement` → `lint + build + test` must pass → review the diff → commit. Prompts named the exact files, the design sections that apply and the acceptance criteria, rather than "build the project".
+- **Verify by measurement.** Output was accepted only after tests passed. Expected values were computed by hand, and performance-sensitive queries were checked with `EXPLAIN ANALYZE`.
 
-## 3. Design decisions made by the engineer (Phase 0)
+## 3. Wrong or suboptimal AI output, and how it was fixed
 
-Recorded to show direction of the AI, not just acceptance of defaults:
+**#1. Units hardcoded in code (design).** The AI proposed a `UnitRegistry` map in code ("adding stone = one line"). That still needs a code change and a redeploy, and the AI ignored what happens if a factor changes later. 
+> **Fix:** a DB-driven `units` table (`code`, `factor_to_kg`, `is_active`) with a TTL cache, and factors are immutable once a unit has data. An e2e test inserts `stone` and logs a workout with no code change.
 
-- Chose **one row per set**, with `workout_entries` / `workout_sets` as separate tables.
-- Chose `pg_trgm` GIN for partial matching; `exercise` is its own table to map muscle groups.
-- Units are **data in the `units` table** (`code`, `factor_to_kg`), not code/enums: adding a new unit (e.g. stone) only needs an `INSERT`, and the conversion logic is shared. This was the engineer's addition after reviewing the first design (the AI's initial proposal was a `UnitRegistry` in code, which missed the "minimal code changes" requirement at the data-driven level). Consequences recorded in the design: TTL cache, never editing the factor of a unit that has data.
-- PRs compared in kg, returned in the requested unit (default: original unit); tie-break takes the **most recent** set.
-- PR compare takes **two explicit ranges**, to cover cases like 2 months, 3 weeks, etc.
-- Precision: original `weight` is `NUMERIC(10,2)`; converted `weight_kg` is `NUMERIC(10,3)`, rounded to 3 decimals.
-- Timezone: store UTC, filter endpoints accept an IANA `timezone`.
-- Concurrency: allow duplicates + `Idempotency-Key` + a transaction for atomic bulk.
-- Bulk limit of 50 entries × 50 sets; custom error format; empty results return `200`.
-- Separate endpoints for bulk (`POST /workouts/bulk`) and single (`POST /workouts`) sharing one service, because the assignment treats bulk as its own feature. The AI's first design merged both into one array-accepting endpoint.
-- Considered Redis: cache PRs only (version-key invalidation after commit), not history/units, with idempotency kept in PostgreSQL; implemented after benchmarking and enabled by default only if the numbers prove it helps.
+**#2. History filter with only `from` collapsed to a single day (bug D4).** `from = query.from ?? query.to` turned `?from=2024-01-13` into the range `[Jan 13, Jan 13]`, so later entries were missing. **Found by:** the e2e test `from-only → entries from Jan 13 onwards` failed. 
+> **Fix:** three branches (both bounds / `from` only → `>= start` / `to` only → `< end`).
 
-## 4. Phase log
+**#3. Seed script bypassed the naming strategy.** It used `getRepository('exercises')` with raw snake_case keys, so TypeORM ignored entity metadata and inserted `DEFAULT` into the `NOT NULL` column `name_normalized`. **Found by:** the seed run failed.
+> **Fix:** use `values({ name, nameNormalized, muscleGroup })`.
 
-> Template for each phase (copy for a new phase):
+**#4. Wrong `genReqId` type for pino-http.** The AI hand-rolled `Record<string, string | undefined>` for the headers and missed that multi-value headers are `string[]`. **Found by:** `npm run build` (TS2322). 
+> **Fix:** type the parameter as `IncomingMessage` and handle array values.
 
-```markdown
-### Phase N — <phase name>
+## 4. Rejected AI suggestions
 
-- **Date / actual time:** <x>h (estimate: <y>h)
-- **Main prompt / how the work was delegated:** <summary>
-- **What the AI did well:** <...>
-- **My review and changes:** <which diffs were changed, and why>
-- **AI mistakes / gaps:** <link to section 5 if any> or "none"
-- **Rejected AI suggestions:** <link to section 6 if any> or "none"
-- **Commit(s):** <hash — message>
-```
+**#1. Hardcoded credentials in `docker-compose.yml`** (`POSTGRES_PASSWORD: postgres`, fixed ports). 
+> **Rejected because** passwords must not be committed and each environment needs its own values. **Instead:** `${VAR}` substitution driven by `.env`, with a placeholder in `.env.example`.
 
-### Phase 0 — Design and estimate
+**#2. Detecting the runtime with `__filename.endsWith('.ts')`** in `data-source.ts` to switch entity paths. 
+> **Rejected because** it is a fragile heuristic that patched the symptom; the root cause was the seed script not using entity classes. **Instead:** fixed the seed script, and `data-source.ts` lists both the `.ts` and `.js` entity globs relative to `__dirname`, with no runtime branching.
 
-- **Actual time:** _(fill in)_ (estimate: 1.5h)
-- **Main prompt / how the work was delegated:** Gave Claude the assignment PDF and asked it to work together to settle the estimate and system design before any code. Answered 17 questions one by one, then approved the default assumptions.
-- **What the AI did well:** Summarized the assignment, pointed out easy-to-miss issues (partial match vs. index, concurrent writes, DST, rounding error when converting units), proposed the schema + estimate.
-- **My review and changes:** Settled each decision listed in section 3.
-- **AI mistakes / gaps:** _(fill in if any)_
-- **Rejected AI suggestions:** _(fill in if any)_
-- **Commit(s):** `docs: add ESTIMATE.md`, `docs: add DESIGN.md, CLAUDE.md and AI_WORKFLOW.md`
-
-<!-- Claude Code: append Phase 1, 2, ... below this line -->
-
-## 5. Examples of wrong / suboptimal AI output and how they were fixed
-
-> **Assignment requirement: at least 2 examples.** Record them as soon as they happen. Each entry has: context → what the AI got wrong → how it was found → how it was fixed.
-> Places where AI mistakes tend to show up (hints): SQL that doesn't use an index, timezone/DST, idempotency race conditions, rounding/float, tests that only assert the "happy path".
-
-```markdown
-### Mistake #N — <short title>
-
-- **Phase:** <N>
-- **What the AI did:** <...>
-- **Problem:** <...>
-- **How it was found:** <failing test / EXPLAIN ANALYZE / code reading / ...>
-- **How it was fixed:** <...>
-- **Commit:** <hash>
-```
-
-### Mistake #1 — AI proposed Joi for env validation, redundant given the chosen stack
-
-- **Phase:** 0 (design, before any code)
-- **What the AI did:** In the first design (now `docs/DESIGN.md`) and `CLAUDE.md`, the AI chose `@nestjs/config` + Joi to validate environment variables, mostly out of habit (Joi is the first example in the `@nestjs/config` docs and is common in NestJS projects).
-- **Problem:** The project already uses `class-validator` for DTOs. Adding Joi adds a dependency and two different validation styles (Joi schema for env, decorators for DTOs) with no matching benefit at this scope. The AI did not consider the project's own context.
-- **How it was found:** The engineer read the design and asked why Joi was used when NestJS already ships with validation tooling.
-- **How it was fixed:** Dropped Joi; env is validated with the `validate` option of `@nestjs/config` using class-validator. Added a "no Joi/Zod" rule to `CLAUDE.md` so Claude Code doesn't add it back. Implementation caveat: `process.env` values are always strings, so numeric and boolean variables need `@Type`/`@Transform`.
-- **Commit:** no Joi code was ever written; fixed in the design docs before the first commit (`docs: add DESIGN.md, CLAUDE.md and AI_WORKFLOW.md`).
-
-### Mistake #2 — AI designed unit conversion hardcoded in code, missing "minimal code changes"
-
-- **Phase:** 0 (design, before any code)
-- **What the AI did:** Proposed a `UnitRegistry`/`UnitConverter` in code (a map of `unit → factor to kg`), treating "adding stone = adding one line" as enough for the requirement "adding a new unit type should require minimal code changes".
-- **Problem:** Adding a unit still required a code change and a redeploy. The engineer's intent was a fully data-driven unit: adding a unit only needs adding data. The AI's version also didn't mention the consequences of storing factors (changing a factor later would make already-stored `weight_kg` inconsistent).
-- **How it was found:** The engineer reviewed the design and pointed out it lacked "minimal code changes" at the data level.
-- **How it was fixed:** Moved to a `units` table (`code`, `factor_to_kg`, `is_active`) with a `UnitService` reading from the DB with a TTL cache; added a rule never to edit `factor_to_kg` of a unit with data (only `is_active = false`); added an e2e test that `INSERT`s a `stone` unit and then logs/reads a workout with no code change. Updated `docs/DESIGN.md` and `CLAUDE.md` (hardcoding units/factors is forbidden).
-- **Commit:** no `UnitRegistry` code was ever written; fixed in the design docs before the first commit.
-
-### Mistake #3 — AI merged single and bulk logging into one endpoint
-
-- **Phase:** 0 (design, before any code)
-- **What the AI did:** Designed a single endpoint `POST /users/:userId/workouts` accepting an `entries` array, treating logging one exercise as an array of one.
-- **Problem:** The assignment treats "bulk logging" as its own feature; merging them hides the feature in the API, and makes the single-exercise contract awkward (clients must wrap an array for the simplest case).
-- **How it was found:** The engineer asked for a dedicated bulk logging API while reviewing the design.
-- **How it was fixed:** Split into `POST /workouts` (single, flat body) and `POST /workouts/bulk` (`{ entries: [...] }`, atomic), sharing one service, validation, and idempotency mechanism. Updated `docs/DESIGN.md` and `CLAUDE.md`.
-- **Commit:** no endpoint code was ever written; fixed in the design docs before the first commit.
-
-_(Add further mistakes below. The assignment requires at least 2 examples; there are currently 3. Prioritize recording mistakes found during coding/testing/benchmarking, since reviewers will want to see ones from real code, not only from the design stage.)_
-
-## 6. Examples of rejected AI suggestions
-
-> **Assignment requirement: at least 1 example.** Record the real reason for rejecting; don't create an example for the sake of it.
-
-```markdown
-### Rejection #N — <short title>
-
-- **Phase:** <N>
-- **What the AI suggested:** <...>
-- **Reason for rejecting:** <...>
-- **What was done instead:** <...>
-```
-
-_(No entries yet.)_
-
-## 7. Retrospective (fill in at Phase 9)
-
-- Where AI helped most / least effectively.
-- Actual vs. estimated time per phase, and the reasons for any difference.
-- What I would change in how I work with AI if I did it again.
+**#3. Merging single and bulk logging into one array endpoint.** 
+> **Rejected because** the assignment lists bulk logging as its own feature, and forcing single logs into an array makes the API and its error paths awkward. **Instead:** `POST /workouts` and `POST /workouts/bulk` share one service and one idempotency mechanism.
