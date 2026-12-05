@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Exercise } from './exercise.entity';
+import { Exercise } from './entities/exercise.entity';
 import { ExerciseService } from './exercise.service';
 import { ExercisesController } from './exercises.controller';
 

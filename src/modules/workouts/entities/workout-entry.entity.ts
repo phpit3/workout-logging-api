@@ -7,7 +7,7 @@ import {
   OneToMany,
   PrimaryGeneratedColumn,
 } from 'typeorm';
-import { Exercise } from '../exercises/exercise.entity';
+import { Exercise } from '../../exercises/entities/exercise.entity';
 import { WorkoutSet } from './workout-set.entity';
 
 @Entity('workout_entries')

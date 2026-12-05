@@ -1,9 +1,6 @@
 import { AppDataSource } from '../data-source';
 import * as seedData from './exercises.seed.json';
-
-function normalize(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
-}
+import { normalize } from '../../common/normalize/normalize.util';
 
 async function seed(): Promise<void> {
   await AppDataSource.initialize();

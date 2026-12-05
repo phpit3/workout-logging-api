@@ -1,7 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ExerciseService } from './exercise.service';
-import { Exercise } from './exercise.entity';
+import { Exercise } from './entities/exercise.entity';
 import { ExercisesQueryDto } from './dto/exercises-query.dto';
 
 @ApiTags('exercises')

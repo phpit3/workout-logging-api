@@ -1,7 +1,7 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UnitService } from './unit.service';
-import { Unit } from './unit.entity';
+import { Unit } from './entities/unit.entity';
 
 @ApiTags('units')
 @Controller('units')

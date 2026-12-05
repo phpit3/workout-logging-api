@@ -1,17 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Exercise } from './exercise.entity';
-
-function normalize(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-export interface ExerciseFilter {
-  search?: string;
-  muscleGroup?: string;
-  limit?: number;
-}
+import { Exercise } from './entities/exercise.entity';
+import { ExerciseFilter } from './interfaces/exercises.interface';
+import { normalize } from '../../common/normalize/normalize.util';
 
 @Injectable()
 export class ExerciseService {

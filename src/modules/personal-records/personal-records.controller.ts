@@ -5,13 +5,13 @@ import {
   ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
-import {
-  PersonalRecordsService,
-  PrResponse,
-  PrCompareResponse,
-} from './personal-records.service';
+import { PersonalRecordsService } from './personal-records.service';
 import { PrQueryDto } from './dto/pr-query.dto';
 import { UserParamDto } from '../../common/dto/user-param.dto';
+import {
+  PrCompareResponse,
+  PrResponse,
+} from './interfaces/personal-records.interface';
 
 @ApiTags('personal-records')
 @ApiParam({

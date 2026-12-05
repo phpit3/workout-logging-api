@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { WorkoutEntry } from './workout-entry.entity';
-import { WorkoutSet } from './workout-set.entity';
-import { WorkoutService } from './workout.service';
+import { WorkoutEntry } from './entities/workout-entry.entity';
+import { WorkoutSet } from './entities/workout-set.entity';
+import { WorkoutService } from './workouts.service';
 import { WorkoutsController } from './workouts.controller';
 import { ExercisesModule } from '../exercises/exercises.module';
 import { UnitsModule } from '../units/units.module';

@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import Decimal from 'decimal.js';
-import { WorkoutEntry } from './workout-entry.entity';
-import { WorkoutSet } from './workout-set.entity';
+import { WorkoutEntry } from './entities/workout-entry.entity';
+import { WorkoutSet } from './entities/workout-set.entity';
 import { ExerciseService } from '../exercises/exercise.service';
 import { UnitService } from '../units/unit.service';
 import { IdempotencyService } from '../idempotency/idempotency.service';
@@ -13,52 +13,12 @@ import { AppError } from '../../common/errors/app-error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { validateTimezone, toUtcRange } from '../../common/time/timezone.util';
 import { encodeCursor, decodeCursor } from '../../common/pagination/cursor';
-
-function normalizeSearch(s: string): string {
-  return s.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-export interface WorkoutSetResponse {
-  id: string;
-  setIndex: number;
-  reps: number;
-  weight: string;
-  unit: string;
-  weightKg: string;
-}
-
-export interface WorkoutEntryResponse {
-  id: string;
-  userId: string;
-  exerciseName: string;
-  muscleGroup: string | null;
-  date: string;
-  sets: WorkoutSetResponse[];
-}
-
-export interface HistoryResponse {
-  data: WorkoutEntryResponse[];
-  pagination: { limit: number; nextCursor: string | null };
-  message?: string;
-}
-
-function toResponse(entry: WorkoutEntry): WorkoutEntryResponse {
-  return {
-    id: entry.id,
-    userId: entry.userId,
-    exerciseName: entry.exercise.name,
-    muscleGroup: entry.exercise.muscleGroup ?? null,
-    date: entry.performedAt.toISOString(),
-    sets: entry.sets.map((s) => ({
-      id: s.id,
-      setIndex: s.setIndex,
-      reps: s.reps,
-      weight: s.weight,
-      unit: s.unit,
-      weightKg: s.weightKg,
-    })),
-  };
-}
+import { normalize } from '../../common/normalize/normalize.util';
+import {
+  HistoryResponse,
+  WorkoutEntryResponse,
+} from './interfaces/workouts.interface';
+import { toResponse } from './woukouts.helper';
 
 @Injectable()
 export class WorkoutService {
@@ -206,7 +166,7 @@ export class WorkoutService {
       .take(limit + 1);
 
     if (query.exerciseName) {
-      const term = normalizeSearch(query.exerciseName);
+      const term = normalize(query.exerciseName);
       qb.andWhere('ex.nameNormalized LIKE :term', { term: `%${term}%` });
     }
 
@@ -232,10 +192,10 @@ export class WorkoutService {
 
     if (query.cursor) {
       const { performedAt, id } = decodeCursor(query.cursor);
-      qb.andWhere(
-        '(e.performedAt < :cursorPat OR (e.performedAt = :cursorPat AND e.id < :cursorId))',
-        { cursorPat: new Date(performedAt), cursorId: id },
-      );
+      qb.andWhere('ROW(e.performedAt, e.id) < ROW(:cursorPat, :cursorId)', {
+        cursorPat: new Date(performedAt),
+        cursorId: id,
+      });
     }
 
     const rows = await qb.getMany();

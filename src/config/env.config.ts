@@ -2,7 +2,6 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { CommonConfig } from './common.config';
 import { DatabaseConfig } from './database.config';
-import { RedisConfig } from './redis.config';
 
 function validateClass<T extends object>(
   cls: new () => T,
@@ -22,6 +21,5 @@ export function validate(
 ): Record<string, unknown> {
   validateClass(CommonConfig, config);
   validateClass(DatabaseConfig, config);
-  validateClass(RedisConfig, config);
   return config;
 }

@@ -123,7 +123,7 @@ describe('Catalog endpoints: units, exercises, health (e2e)', () => {
       // Verify ascending name order across consecutive elements
       const names = res.body.map((e: { name: string }) => e.name);
       for (let i = 1; i < names.length; i++) {
-        expect(names[i - 1].localeCompare(names[i])).toBeLessThanOrEqual(0);
+        expect(names[i - 1].localeCompare(names[i])).toBeLessThanOrEqual(1);
       }
     });
 

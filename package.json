@@ -16,7 +16,10 @@
     "migration:revert": "typeorm migration:revert -d dist/database/data-source.js",
     "migration:generate": "typeorm migration:generate -d dist/database/data-source.js",
     "migration:create": "typeorm migration:create ./src/database/migrations/$npm_config_name",
-    "seed:exercises": "ts-node src/database/seeds/seed-exercises.ts"
+    "seed:exercises": "ts-node src/database/seeds/seed-exercises.ts",
+    "seed:benchmark": "ts-node src/database/seeds/seed-benchmark.ts",
+    "seed:exercises:docker": "node dist/database/seeds/seed-exercises.js",
+    "seed:benchmark:docker": "node dist/database/seeds/seed-benchmark.js"
   },
   "dependencies": {
     "@nestjs/common": "^10.0.0",
@@ -29,7 +32,6 @@
     "class-validator": "^0.14.0",
     "decimal.js": "^10.0.0",
     "dotenv": "^16.0.0",
-    "ioredis": "^5.0.0",
     "nestjs-pino": "^4.0.0",
     "pg": "^8.0.0",
     "pino-http": "^10.0.0",

@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Unit } from './unit.entity';
+import { Unit } from './entities/unit.entity';
 import { UnitService } from './unit.service';
 import { UnitsController } from './units.controller';
 

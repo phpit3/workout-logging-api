@@ -31,16 +31,21 @@ export function localMidnightToUtc(dateStr: string, timezone: string): Date {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   });
 
   const parts = Object.fromEntries(
     formatter.formatToParts(ref).map(({ type, value }) => [type, value]),
   );
 
+  // Some ICU builds (e.g. Alpine Node.js) return hour='24' for midnight even
+  // with hourCycle:'h23'. Normalise to '00' and keep the same date — the date
+  // part is already correct; only the hour representation is non-standard.
+  const hour = parts['hour'] === '24' ? '00' : parts['hour'];
+
   // Treat the local time as UTC to do arithmetic
   const localAtRef = new Date(
-    `${parts['year']}-${parts['month']}-${parts['day']}T${parts['hour']}:${parts['minute']}:${parts['second']}Z`,
+    `${parts['year']}-${parts['month']}-${parts['day']}T${hour}:${parts['minute']}:${parts['second']}Z`,
   );
 
   // offsetMs = ref_utc - local_time_as_utc

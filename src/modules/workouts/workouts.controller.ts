@@ -16,15 +16,15 @@ import {
   ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
-import {
-  WorkoutService,
-  WorkoutEntryResponse,
-  HistoryResponse,
-} from './workout.service';
+import { WorkoutService } from './workouts.service';
 import { LogWorkoutDto } from './dto/log-workout.dto';
 import { LogWorkoutBulkDto } from './dto/log-workout-bulk.dto';
 import { WorkoutHistoryQueryDto } from './dto/workout-history-query.dto';
 import { UserParamDto } from '../../common/dto/user-param.dto';
+import {
+  WorkoutEntryResponse,
+  HistoryResponse,
+} from './interfaces/workouts.interface';
 
 @ApiTags('workouts')
 @ApiParam({

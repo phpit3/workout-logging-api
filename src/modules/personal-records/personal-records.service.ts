@@ -2,127 +2,29 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import Decimal from 'decimal.js';
-import { WorkoutSet } from '../workouts/workout-set.entity';
+import { WorkoutSet } from '../workouts/entities/workout-set.entity';
 import { ExerciseService } from '../exercises/exercise.service';
 import { UnitService } from '../units/unit.service';
-import { Unit } from '../units/unit.entity';
 import { PrQueryDto } from './dto/pr-query.dto';
 import { AppError } from '../../common/errors/app-error';
 import { ErrorCode } from '../../common/errors/error-codes';
 import { validateTimezone, toUtcRange } from '../../common/time/timezone.util';
-import { epley } from '../../common/pr/epley';
-
-type Metric = 'maxWeight' | 'maxVolume' | 'bestE1rm';
-
-export interface PrRecord {
-  value: string;
-  weight: string;
-  reps: number;
-  unit: string;
-  achievedAt: string;
-}
-
-export interface PrRecords {
-  maxWeight: PrRecord;
-  maxVolume: PrRecord;
-  bestE1rm: PrRecord;
-}
-
-export interface PrDelta {
-  absolute: string;
-  percent: number | null;
-}
-
-export interface PrResponse {
-  exerciseName: string;
-  unit: string;
-  range: { from: string; to: string } | null;
-  records: PrRecords | null;
-  message?: string;
-}
-
-export interface PrCompareResponse {
-  exerciseName: string;
-  unit: string;
-  current: { range: { from: string; to: string }; records: PrRecords | null };
-  previous: { range: { from: string; to: string }; records: PrRecords | null };
-  delta: {
-    maxWeight: PrDelta | null;
-    maxVolume: PrDelta | null;
-    bestE1rm: PrDelta | null;
-  };
-}
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function parseRange(
-  param: string,
-  paramName: string,
-): { from: string; to: string } {
-  const parts = param.split(',');
-  if (
-    parts.length !== 2 ||
-    !DATE_RE.test(parts[0]) ||
-    !DATE_RE.test(parts[1])
-  ) {
-    throw new AppError(
-      ErrorCode.VALIDATION_ERROR,
-      `${paramName} must be in format YYYY-MM-DD,YYYY-MM-DD`,
-      400,
-      [{ path: paramName, message: `Invalid format for ${paramName}` }],
-    );
-  }
-  const [from, to] = parts as [string, string];
-  if (from > to) {
-    throw new AppError(
-      ErrorCode.INVALID_DATE_RANGE,
-      '`from` must not be after `to`',
-      400,
-      [{ path: paramName, message: '`from` date is after `to` date' }],
-    );
-  }
-  return { from, to };
-}
-
-function normalize(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-function orderByExpr(metric: Metric): string {
-  switch (metric) {
-    case 'maxWeight':
-      return 'CAST(s.weight_kg AS decimal)';
-    case 'maxVolume':
-      return '(s.reps * CAST(s.weight_kg AS decimal))';
-    case 'bestE1rm':
-      return '(CAST(s.weight_kg AS decimal) * (1.0 + s.reps / 30.0))';
-  }
-}
-
-function computeValue(
-  metric: Metric,
-  set: WorkoutSet,
-  targetUnit: Unit,
-): string {
-  const weightInUnit = new Decimal(set.weightKg)
-    .div(targetUnit.factorToKg)
-    .toDecimalPlaces(3, Decimal.ROUND_HALF_UP);
-
-  switch (metric) {
-    case 'maxWeight':
-      return weightInUnit.toString();
-    case 'maxVolume':
-      return weightInUnit
-        .mul(set.reps)
-        .toDecimalPlaces(3, Decimal.ROUND_HALF_UP)
-        .toString();
-    case 'bestE1rm':
-      return epley(set.weightKg, set.reps)
-        .div(targetUnit.factorToKg)
-        .toDecimalPlaces(3, Decimal.ROUND_HALF_UP)
-        .toString();
-  }
-}
+import { normalize } from '../../common/normalize/normalize.util';
+import {
+  PrCompareResponse,
+  PrDelta,
+  PrRecord,
+  PrRecords,
+  PrResponse,
+} from './interfaces/personal-records.interface';
+import {
+  computeValue,
+  computeValueOriginal,
+  Metric,
+  orderByExpr,
+  parseRange,
+} from './personal-records.helper';
+import { Unit } from '../units/entities/unit.entity';
 
 @Injectable()
 export class PersonalRecordsService {
@@ -373,23 +275,5 @@ export class PersonalRecordsService {
     }
 
     return qb.getOne();
-  }
-}
-
-function computeValueOriginal(metric: Metric, set: WorkoutSet): string {
-  // No unit conversion — compute in the stored original unit
-  switch (metric) {
-    case 'maxWeight':
-      return set.weight;
-    case 'maxVolume':
-      return new Decimal(set.weight)
-        .mul(set.reps)
-        .toDecimalPlaces(3, Decimal.ROUND_HALF_UP)
-        .toString();
-    case 'bestE1rm':
-      // Epley is linear in weight, so computing it on the stored weight gives e1RM in the original unit
-      return epley(set.weight, set.reps)
-        .toDecimalPlaces(3, Decimal.ROUND_HALF_UP)
-        .toString();
   }
 }
