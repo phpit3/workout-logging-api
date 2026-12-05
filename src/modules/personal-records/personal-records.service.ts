@@ -168,14 +168,6 @@ export class PersonalRecordsService {
     const exercise =
       await this.exerciseService.findByNormalizedName(nameNormalized);
 
-    const noData = (unit: string): PrResponse => ({
-      exerciseName: query.exerciseName,
-      unit,
-      range: null,
-      records: null,
-      message: 'No personal records found',
-    });
-
     let utcRange: { start: Date; end: Date } | null = null;
     let rangeLabel: { from: string; to: string } | null = null;
 
@@ -188,6 +180,14 @@ export class PersonalRecordsService {
     const resolvedUnit = query.unit
       ? await this.unitService.findByCode(query.unit)
       : null;
+
+    const noData = (unit: string): PrResponse => ({
+      exerciseName: query.exerciseName,
+      unit,
+      range: rangeLabel,
+      records: null,
+      message: 'No personal records found',
+    });
 
     if (!exercise) return noData(resolvedUnit?.code ?? 'kg');
 

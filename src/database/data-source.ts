@@ -11,7 +11,13 @@ export const AppDataSource = new DataSource({
   username: process.env.POSTGRES_USER,
   password: process.env.POSTGRES_PASSWORD,
   database: process.env.POSTGRES_DB,
-  entities: ['dist/modules/**/*.entity.js'],
+  // __dirname resolves to src/database/ in ts-jest (TypeScript source) and
+  // dist/database/ after compilation, so both .ts and .js are listed to cover
+  // both contexts without requiring a compiled dist/ during tests.
+  entities: [
+    __dirname + '/../modules/**/*.entity.ts',
+    __dirname + '/../modules/**/*.entity.js',
+  ],
   migrations: ['dist/database/migrations/*.js'],
   synchronize: false,
   logging: false,

@@ -1,31 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import * as request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { GlobalExceptionFilter } from '../src/common/errors/exception.filter';
+import { createTestApp } from './helpers/create-test-app';
 
 describe('App (e2e)', () => {
   let app: INestApplication;
 
   beforeAll(async () => {
-    if (process.env['TEST_DATABASE_URL']) {
-      process.env['DATABASE_URL'] = process.env['TEST_DATABASE_URL'];
-    }
-
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-
-    app = moduleFixture.createNestApplication({ bufferLogs: true });
-    app.useGlobalPipes(
-      new ValidationPipe({
-        transform: true,
-        whitelist: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.useGlobalFilters(new GlobalExceptionFilter());
-    await app.init();
+    ({ app } = await createTestApp());
   });
 
   afterAll(async () => {

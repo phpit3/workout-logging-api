@@ -216,14 +216,18 @@ export class WorkoutService {
       });
     }
 
-    if (query.from || query.to) {
-      const from = query.from ?? query.to!;
-      const to = query.to ?? query.from!;
-      const { start, end } = toUtcRange(from, to, tz);
+    if (query.from && query.to) {
+      const { start, end } = toUtcRange(query.from, query.to, tz);
       qb.andWhere('e.performedAt >= :start AND e.performedAt < :end', {
         start,
         end,
       });
+    } else if (query.from) {
+      const { start } = toUtcRange(query.from, query.from, tz);
+      qb.andWhere('e.performedAt >= :start', { start });
+    } else if (query.to) {
+      const { end } = toUtcRange(query.to, query.to, tz);
+      qb.andWhere('e.performedAt < :end', { end });
     }
 
     if (query.cursor) {
